@@ -54,7 +54,7 @@
 </style>
 </head>
 <body>
-<h1>Shift Log <span class="ver">v8</span></h1>
+<h1>Shift Log <span class="ver">v10</span></h1>
 <p class="sub">All data stays on this device unless you export it.</p>
 
 <div class="tabs">
@@ -105,21 +105,30 @@
     <div id="ppOdoDiff" class="msg"></div>
   </div>
   <div class="card">
-    <label for="paidAmt">Amount UPS actually paid ($)</label><input type="number" id="paidAmt" step="0.01" inputmode="decimal">
-    <label for="paidLabel">Which pay period (free text, e.g. "Nov 24 - Dec 7")</label><input type="text" id="paidLabel">
-    <button id="savePaid" class="sec">Save paid amount</button>
-    <div id="paidStatus" class="msg"></div>
+    <label for="paidAmt">Amount UPS actually paid ($)</label>
+    <input type="number" id="paidAmt" step="0.01" inputmode="decimal">
+    <label for="paidLabel">Label (e.g. "Nov 24 - Dec 7")</label>
+    <input type="text" id="paidLabel">
+    <button id="savePaid" class="sec">Save pay record</button>
+    <button id="clearPaidBtn" class="sec" style="display:none">Clear form (new record)</button>
+    <div id="paidEditNote" class="msg"></div>
+  </div>
+  <div class="card">
+    <div class="msg" style="margin:0 0 6px">Saved pay records — tap a row to view/edit it in the form above.</div>
+    <table><thead><tr><th>Period</th><th>Expected</th><th>Paid</th><th>Diff</th><th></th></tr></thead>
+    <tbody id="paidBody"></tbody></table>
   </div>
   <div class="card">
     <button class="full sec" id="exportCsv">Export CSV file (share to Proton Drive)</button>
-    <button class="full sec" id="exportJson">Backup data (JSON)</button>
-    <div class="msg">CSV opens the Android share sheet — choose Proton Drive or Save to Downloads. In-progress entries are excluded from CSV. The JSON backup is the complete one — prefer it for restores.</div>
+    <button class="full sec" id="exportJson">Backup data (JSON) → box below</button>
+    <div class="msg">"Backup" writes your complete data (shifts, rates, pay records) into the box below and copies it to the clipboard. To restore on any device/browser, paste a JSON backup into that box and tap Import.</div>
+    <textarea id="jsonArea" placeholder='{"version":"v10","shifts":[...]} — paste your JSON backup here to restore'></textarea>
+    <button class="full danger" id="importJsonBtn">Import JSON from box above (replaces current data)</button>
+    <div class="msg" id="jsonMsg"></div>
     <hr style="border:none;border-top:1px solid #eee;margin:12px 0 4px">
-    <label class="filebtn" for="csvFileInput">Restore from CSV file (opens file picker)</label>
+    <label class="filebtn" for="csvFileInput">Restore shifts from CSV file (opens file picker)</label>
     <input type="file" id="csvFileInput" accept=".csv,.txt,text/csv,text/plain">
-    <div class="msg" id="csvImportStatus">CSV restore ADDS completed shifts back into the log (skipping ones already there). It does not restore rates, paycheck comparisons, or in-progress entries — set those again in Settings if needed.</div>
-    <textarea id="jsonArea" style="display:none" readonly></textarea>
-    <button class="full danger" id="importJsonBtn" style="display:none">Import backup from box above</button>
+    <div class="msg" id="csvImportStatus">CSV restore ADDS completed shifts back into the log (skipping ones already there). It does not restore rates, pay records, or in-progress entries — set those again in Settings if needed.</div>
   </div>
 </div>
 
@@ -134,8 +143,8 @@
 
 <dialog id="delDialog">
   <div class="dlg-inner">
-    <p id="delMsg">Delete this shift?</p>
-    <p class="dlgm">This can't be undone. Tip: back up your data regularly (Pay period tab).</p>
+    <p id="delMsg">Delete this?</p>
+    <p class="dlgm" id="delSub">This can't be undone. Tip: back up your data regularly (Pay period tab).</p>
     <div class="dlg-btns">
       <button type="button" class="keep" id="delCancel">Keep</button>
       <button type="button" class="del" id="delConfirm">Delete</button>
@@ -145,15 +154,22 @@
 
 <script>
 (function() {
-  var APP_VERSION='v8';
+  var APP_VERSION='v10';
   var SKEY='shl_shifts', RKEY='shl_rates', PKEY='shl_paid';
   var shifts=JSON.parse(localStorage.getItem(SKEY)||'[]');
   var rates=JSON.parse(localStorage.getItem(RKEY)||'{"hr":0,"mi":0,"ot":8}');
-  var paid=JSON.parse(localStorage.getItem(PKEY)||'{}');
-  var ppRange=null, editingId=null, pendingDel=null;
+  var ppRange=null, editingId=null, _dlgConfirm=null, editingPaidId=null;
 
   function uid(){return Date.now().toString(36)+Math.random().toString(36).slice(2,7);}
   shifts.forEach(function(s){if(!s.id)s.id=uid();});
+
+  var paidList=[];
+  try{
+    var tmp=localStorage.getItem(PKEY)?JSON.parse(localStorage.getItem(PKEY)):[];
+    if(Array.isArray(tmp)){paidList=tmp;}
+    else if(tmp&&tmp.amount!==undefined){paidList=[{id:uid(),label:tmp.label||'unlabeled',from:tmp.from||'',to:tmp.to||'',amount:tmp.amount,expected:tmp.expected,saved:tmp.saved||new Date().toISOString()}];}
+  }catch(e){paidList=[];}
+  paidList.forEach(function(r){if(!r.id)r.id=uid();});
 
   function byId(id){
     for(var i=0;i<shifts.length;i++){
@@ -161,8 +177,14 @@
     }
     return null;
   }
+  function paidById(id){
+    for(var i=0;i<paidList.length;i++){
+      if(String(paidList[i].id)===String(id))return paidList[i];
+    }
+    return null;
+  }
 
-  function save(){localStorage.setItem(SKEY,JSON.stringify(shifts));localStorage.setItem(RKEY,JSON.stringify(rates));localStorage.setItem(PKEY,JSON.stringify(paid));}
+  function save(){localStorage.setItem(SKEY,JSON.stringify(shifts));localStorage.setItem(RKEY,JSON.stringify(rates));localStorage.setItem(PKEY,JSON.stringify(paidList));}
   function f(n,d){return Number(n||0).toFixed(d===undefined?2:d);}
   function t2(h){var hh=Math.floor(h)%24,mm=Math.round((h-Math.floor(h))*60);if(mm===60){hh=(hh+1)%24;mm=0;}return(hh<10?'0':'')+hh+':'+(mm<10?'0':'')+mm;}
 
@@ -173,6 +195,12 @@
     var ot=Math.max(raw-rates.ot,0), st=raw-ot;
     var mi=s.odoEnd-s.odoStart;
     return {hours:raw,ot:ot,straight:st,miles:mi,hpay:(st+ot*1.5)*rates.hr,mpay:Math.max(mi,0)*rates.mi};
+  }
+
+  function expectedPay(from,to){
+    var p=0;
+    shifts.forEach(function(s){if(isComplete(s)&&s.date>=from&&s.date<=to){var c=calc(s);p+=c.hpay+c.mpay;}});
+    return p;
   }
 
   function showTab(id){
@@ -219,34 +247,31 @@
     renderTotals();
   }
 
-  function askDelete(id){
-    var s=byId(id); if(!s)return;
-    pendingDel=id;
-    document.getElementById('delMsg').textContent='Delete shift on '+s.date+'?';
+  function openDialog(title,sub,onConfirm){
+    document.getElementById('delMsg').textContent=title;
+    document.getElementById('delSub').textContent=sub||'';
+    _dlgConfirm=onConfirm;
     var dlg=document.getElementById('delDialog');
     if(typeof dlg.showModal==='function'){dlg.showModal();}
-    else{
-      if(confirm('Delete shift on '+s.date+'? This cannot be undone.')){
-        shifts.splice(shifts.indexOf(s),1);
-        save();renderLog();
-      }
-      pendingDel=null;
-    }
+    else{if(confirm(title)){onConfirm();}_dlgConfirm=null;}
   }
-
   document.getElementById('delConfirm').onclick=function(){
     document.getElementById('delDialog').close();
-    if(pendingDel!==null){
-      var s=byId(pendingDel);
-      if(s){
-        shifts.splice(shifts.indexOf(s),1);
-        if(editingId!==null&&String(editingId)===String(pendingDel))resetForm();
+    if(_dlgConfirm){var fn=_dlgConfirm;_dlgConfirm=null;fn();}
+  };
+  document.getElementById('delCancel').onclick=function(){_dlgConfirm=null;document.getElementById('delDialog').close();};
+
+  function askDelete(id){
+    var s=byId(id); if(!s)return;
+    openDialog('Delete shift on '+s.date+'?','This can\'t be undone. Tip: back up your data regularly (Pay period tab).',function(){
+      var sh=byId(id);
+      if(sh){
+        shifts.splice(shifts.indexOf(sh),1);
+        if(editingId!==null&&String(editingId)===String(id))resetForm();
         save();renderLog();
       }
-      pendingDel=null;
-    }
-  };
-  document.getElementById('delCancel').onclick=function(){pendingDel=null;document.getElementById('delDialog').close();};
+    });
+  }
 
   function loadEntry(id){
     var s=byId(id); if(!s)return;
@@ -303,9 +328,7 @@
       var pend=shifts.filter(function(s){return s.date>=ppRange.from&&s.date<=ppRange.to&&!isComplete(s);}).length;
       document.getElementById('periodStats').innerHTML='<span class="stat"><b>'+inR.length+'</b><span>shifts</span></span><span class="stat"><b>'+f(h)+'</b><span>hours (+'+f(ot)+' OT)</span></span><span class="stat"><b>'+f(m,1)+'</b><span>miles</span></span><span class="stat"><b>$'+f(p)+'</b><span>expected</span></span>'+(pend?'<div class="msg">'+pend+' in-progress shift(s) excluded.</div>':'');
     } else { document.getElementById('periodStats').innerHTML='<span class="msg">Pick a range to see period totals.</span>'; }
-    if(paid.amount!==undefined&&paid.label){
-      document.getElementById('paidStatus').innerHTML='Last saved: '+paid.label+' — paid $'+f(paid.amount);
-    } else if(ppRange){document.getElementById('paidStatus').textContent='Set expected range above, then enter the actual paid amount when your check lands.';}
+    renderPaidList();
   }
 
   document.getElementById('ppBtn').onclick=function(){
@@ -325,11 +348,86 @@
   document.getElementById('ppOdoEnd').addEventListener('input',crossCheck);
   document.getElementById('ppOdoStart').addEventListener('input',crossCheck);
 
+  // ---- Pay records ----
+  function clearPaidForm(){
+    editingPaidId=null;
+    document.getElementById('paidAmt').value='';
+    document.getElementById('paidLabel').value='';
+    document.getElementById('clearPaidBtn').style.display='none';
+    document.getElementById('paidEditNote').textContent='';
+    document.getElementById('savePaid').textContent='Save pay record';
+  }
+
+  function loadPaidRecord(id){
+    var r=paidById(id); if(!r)return;
+    editingPaidId=r.id;
+    document.getElementById('paidAmt').value=r.amount!=null?r.amount:'';
+    document.getElementById('paidLabel').value=r.label||'';
+    if(r.from){document.getElementById('ppFrom').value=r.from;}
+    if(r.to){document.getElementById('ppTo').value=r.to;}
+    if(r.from&&r.to){ppRange={from:r.from,to:r.to};renderPeriod();}
+    document.getElementById('clearPaidBtn').style.display='block';
+    document.getElementById('savePaid').textContent='Update pay record';
+    var exp=r.expected;
+    var diff=(r.amount!=null&&exp!=null)?(r.amount-exp):null;
+    document.getElementById('paidEditNote').innerHTML='Editing "'+(r.label||'unlabeled')+'"'+(exp!=null?' — expected $'+f(exp):(r.from?' — expected: set dates & Apply range to recompute':''))+(diff!==null?' <span class="'+(diff>=0?'diff-pos':'diff-neg')+'">('+(diff>=0?'+$':'−$')+f(Math.abs(diff))+' '+(diff>=0?'over':'short')+' vs logged)</span>':'');
+    renderPaidList();
+  }
+
+  function renderPaidList(){
+    var b=document.getElementById('paidBody'); b.innerHTML='';
+    if(!paidList.length){b.innerHTML='<tr><td colspan="5" class="msg">No saved pay records yet. Apply a date range, enter what UPS paid, and tap Save.</td></tr>';return;}
+    paidList.slice().sort(function(a,c){return (a.saved||'')<(c.saved||'')?1:-1;}).forEach(function(r){
+      var tr=document.createElement('tr');
+      if(editingPaidId!==null&&String(r.id)===String(editingPaidId)) tr.className='sel';
+      var exp=r.expected;
+      var diff=(r.amount!=null&&exp!=null)?(r.amount-exp):null;
+      var diffHtml='—';
+      if(diff!==null){
+        diffHtml=diff>=0?('<span class="diff-pos">+$'+f(Math.abs(diff))+'</span>'):('<span class="diff-neg">−$'+f(Math.abs(diff))+'</span>');
+      }
+      tr.innerHTML='<td>'+(r.label||'unlabeled')+'</td><td>'+(exp!=null?'$'+f(exp):'—')+'</td><td>'+(r.amount!=null?'$'+f(r.amount):'—')+'</td><td>'+diffHtml+'</td><td><button data-id="'+r.id+'" aria-label="Delete">×</button></td>';
+      tr.addEventListener('click',function(ev){
+        if(ev.target.tagName==='BUTTON')return;
+        loadPaidRecord(r.id);
+      });
+      b.appendChild(tr);
+    });
+    b.querySelectorAll('button').forEach(function(btn){
+      btn.onclick=function(ev){
+        ev.stopPropagation();
+        var r=paidById(btn.getAttribute('data-id')); if(!r)return;
+        openDialog('Delete pay record "'+(r.label||'unlabeled')+'"?','This can\'t be undone.',function(){
+          var rec=paidById(r.id);
+          if(rec){paidList.splice(paidList.indexOf(rec),1);if(editingPaidId!==null&&String(editingPaidId)===String(rec.id))clearPaidForm();save();renderPaidList();}
+        });
+      };
+    });
+  }
+
   document.getElementById('savePaid').onclick=function(){
-    paid.amount=parseFloat(document.getElementById('paidAmt').value)||0;
-    paid.label=document.getElementById('paidLabel').value||'unlabeled';
-    save();renderPeriod();
+    var amount=parseFloat(document.getElementById('paidAmt').value);
+    var label=document.getElementById('paidLabel').value;
+    if(isNaN(amount)){alert('Enter the amount UPS paid.');return;}
+    if(!label){alert('Give this record a label (e.g. "Nov 24 - Dec 7").');return;}
+    var rec;
+    if(editingPaidId!==null){
+      rec=paidById(editingPaidId);
+    }
+    if(!rec){
+      rec={id:uid(),saved:new Date().toISOString()};
+      paidList.push(rec);
+    }
+    rec.amount=amount;
+    rec.label=label;
+    if(ppRange){rec.from=ppRange.from;rec.to=ppRange.to;rec.expected=expectedPay(ppRange.from,ppRange.to);}
+    else{rec.from=rec.from||'';rec.to=rec.to||'';rec.expected=rec.expected!=null?rec.expected:null;}
+    save();
+    clearPaidForm();
+    renderPaidList();
   };
+
+  document.getElementById('clearPaidBtn').onclick=function(){clearPaidForm();renderPaidList();};
 
   document.getElementById('exportCsv').onclick=function(){
     var lines=['Date,Start,End,BreakMin,Stops,OdoStart,OdoEnd,Hours,Miles,HourlyPay,MileagePay,Total'];
@@ -339,18 +437,35 @@
   };
 
   document.getElementById('exportJson').onclick=function(){
-    var ta=document.getElementById('jsonArea');ta.style.display='block';
-    ta.value=JSON.stringify({version:APP_VERSION,shifts:shifts,rates:rates,paid:paid});
-    document.getElementById('importJsonBtn').style.display='block';
+    var ta=document.getElementById('jsonArea');
+    ta.value=JSON.stringify({version:APP_VERSION,shifts:shifts,rates:rates,paid:paidList});
     ta.select();
     try{document.execCommand('copy');}catch(e){}
+    document.getElementById('jsonMsg').textContent='Backup written to the box and copied to the clipboard. Save it somewhere safe (email, notes, Proton Drive file).';
   };
 
   document.getElementById('importJsonBtn').onclick=function(){
+    var ta=document.getElementById('jsonArea');
+    if(!ta.value.trim()){alert('Paste a JSON backup into the box first.');return;}
+    if(!confirm('Import the JSON from the box? This REPLACES all current shifts, rates, and pay records with the backup\'s contents.'))return;
     try{
-      var d=JSON.parse(document.getElementById('jsonArea').value);
-      if(d.shifts){shifts=d.shifts;shifts.forEach(function(s){if(!s.id)s.id=uid();});rates=d.rates||rates;paid=d.paid||{};save();renderLog();alert('Imported.');document.getElementById('jsonArea').style.display='none';this.style.display='none';}
-    }catch(e){alert('Could not parse backup.');}
+      var d=JSON.parse(ta.value);
+      if(!d.shifts){alert('That does not look like a Shift Log backup (no "shifts" found).');return;}
+      shifts=d.shifts;shifts.forEach(function(s){if(!s.id)s.id=uid();});
+      rates=d.rates||rates;
+      if(Array.isArray(d.paid)){paidList=d.paid;}
+      else if(d.paid&&d.paid.amount!==undefined){paidList=[{id:uid(),label:d.paid.label||'unlabeled',from:d.paid.from||'',to:d.paid.to||'',amount:d.paid.amount,expected:d.paid.expected,saved:d.paid.saved||new Date().toISOString()}];}
+      else{paidList=[];}
+      paidList.forEach(function(r){if(!r.id)r.id=uid();});
+      save();
+      if(rates.hr){document.getElementById('rateHr').value=rates.hr;}
+      if(rates.mi){document.getElementById('rateMi').value=rates.mi;}
+      if(rates.ot){document.getElementById('otThreshold').value=rates.ot;}
+      renderLog();renderPaidList();
+      document.getElementById('jsonMsg').textContent='Imported '+shifts.length+' shift(s), '+paidList.length+' pay record(s).';
+      alert('Restored '+shifts.length+' shift(s) and '+paidList.length+' pay record(s).');
+    }catch(e){alert('Could not parse that JSON — make sure you pasted the whole backup.');
+    }
   };
 
   // ---- CSV restore (native label-triggered file input) ----
@@ -410,7 +525,7 @@
         if(isDupe(s)){dupe++;continue;}
         s.id=uid();shifts.push(s);added++;
       }
-      save();renderLog();
+      save();renderLog();renderPeriod();
       var msgTxt='Restore finished.\nAdded: '+added+' shift(s)\nDuplicates skipped: '+dupe+'\nUnreadable rows: '+bad;
       alert(msgTxt);
       csvStatus.textContent=msgTxt.replace(/\n/g,' ');
@@ -432,7 +547,7 @@
 
   document.getElementById('saveRates').onclick=function(){
     rates.hr=+document.getElementById('rateHr').value||0;rates.mi=+document.getElementById('rateMi').value||0;rates.ot=+document.getElementById('otThreshold').value||8;
-    save();renderLog();
+    save();renderLog();renderPeriod();
   };
 
   document.getElementById('rateHr').value=rates.hr||'';document.getElementById('rateMi').value=rates.mi||'';document.getElementById('otThreshold').value=rates.ot;

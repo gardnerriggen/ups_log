@@ -17,9 +17,10 @@
   .row2 { display: flex; gap: 8px; }
   .row2 > div { flex: 1; }
   button { margin-top: 10px; padding: 11px; font-size: 0.95rem; border: none; border-radius: 8px; background: #6d4aff; color: #fff; cursor: pointer; }
-  button.full { width: 100%; }
+  button.full, .filebtn { width: 100%; }
   button.sec { background: #ece7f8; color: #3b2f75; }
   button.danger { background: #fcebe8; color: #a33; }
+  .filebtn { display: block; margin-top: 10px; padding: 11px; font-size: 0.95rem; border: none; border-radius: 8px; background: #ece7f8; color: #3b2f75; text-align: center; cursor: pointer; box-sizing: border-box; }
   table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
   th, td { padding: 6px 4px; text-align: right; border-bottom: 1px solid #eee; }
   th:first-child, td:first-child { text-align: left; }
@@ -49,10 +50,11 @@
   .dlg-btns button { flex: 1; margin: 0; }
   .dlg-btns .keep { background: #ece7f8; color: #3b2f75; }
   .dlg-btns .del { background: #c0392b; color: #fff; }
+  #csvFileInput { position: absolute; left: -9999px; top: 0; width: 1px; height: 1px; opacity: 0; }
 </style>
 </head>
 <body>
-<h1>Shift Log <span class="ver">v6</span></h1>
+<h1>Shift Log <span class="ver">v8</span></h1>
 <p class="sub">All data stays on this device unless you export it.</p>
 
 <div class="tabs">
@@ -111,7 +113,11 @@
   <div class="card">
     <button class="full sec" id="exportCsv">Export CSV file (share to Proton Drive)</button>
     <button class="full sec" id="exportJson">Backup data (JSON)</button>
-    <div class="msg">CSV opens the Android share sheet — choose Proton Drive or Save to Downloads. In-progress entries are excluded from CSV. Backup JSON restores everything if you change phones.</div>
+    <div class="msg">CSV opens the Android share sheet — choose Proton Drive or Save to Downloads. In-progress entries are excluded from CSV. The JSON backup is the complete one — prefer it for restores.</div>
+    <hr style="border:none;border-top:1px solid #eee;margin:12px 0 4px">
+    <label class="filebtn" for="csvFileInput">Restore from CSV file (opens file picker)</label>
+    <input type="file" id="csvFileInput" accept=".csv,.txt,text/csv,text/plain">
+    <div class="msg" id="csvImportStatus">CSV restore ADDS completed shifts back into the log (skipping ones already there). It does not restore rates, paycheck comparisons, or in-progress entries — set those again in Settings if needed.</div>
     <textarea id="jsonArea" style="display:none" readonly></textarea>
     <button class="full danger" id="importJsonBtn" style="display:none">Import backup from box above</button>
   </div>
@@ -139,7 +145,7 @@
 
 <script>
 (function() {
-  var APP_VERSION='v6';
+  var APP_VERSION='v8';
   var SKEY='shl_shifts', RKEY='shl_rates', PKEY='shl_paid';
   var shifts=JSON.parse(localStorage.getItem(SKEY)||'[]');
   var rates=JSON.parse(localStorage.getItem(RKEY)||'{"hr":0,"mi":0,"ot":8}');
@@ -346,6 +352,83 @@
       if(d.shifts){shifts=d.shifts;shifts.forEach(function(s){if(!s.id)s.id=uid();});rates=d.rates||rates;paid=d.paid||{};save();renderLog();alert('Imported.');document.getElementById('jsonArea').style.display='none';this.style.display='none';}
     }catch(e){alert('Could not parse backup.');}
   };
+
+  // ---- CSV restore (native label-triggered file input) ----
+  var csvStatus=document.getElementById('csvImportStatus');
+
+  function splitCsv(line,delim){
+    var out=[],cur='',q=false;
+    for(var i=0;i<line.length;i++){
+      var ch=line.charAt(i);
+      if(q){
+        if(ch==='"'){ if(line.charAt(i+1)==='"'){cur+='"';i++;} else q=false; }
+        else cur+=ch;
+      }else{
+        if(ch==='"'){q=true;}
+        else if(ch===delim){out.push(cur);cur='';}
+        else cur+=ch;
+      }
+    }
+    out.push(cur);
+    return out;
+  }
+
+  function num(v){v=parseFloat(v);return isNaN(v)?null:v;}
+  function parseTimeCell(v){
+    v=(v||'').trim();
+    if(v==='')return null;
+    var m=v.match(/^(\d{1,2}):(\d{2})$/);
+    if(m)return (((parseInt(m[1],10)%24)+parseInt(m[2],10)/60)%24);
+    return num(v);
+  }
+  function isDupe(s){
+    return shifts.some(function(x){
+      return x.date===s.date&&x.odoStart===s.odoStart&&x.odoEnd===s.odoEnd&&x.start===s.start&&x.end===s.end;
+    });
+  }
+
+  function importCsvText(text,fname){
+    try{
+      var lines=text.split(/\r?\n/).filter(function(l){return l.trim()!=='';});
+      if(!lines.length){alert('The file "'+fname+'" appears to be empty.');return;}
+      var delim=(lines[0].split(',').length>=lines[0].split(';').length)?',':';';
+      var start=/date/i.test(lines[0])?1:0;
+      var added=0,dupe=0,bad=0;
+      for(var i=start;i<lines.length;i++){
+        var p=splitCsv(lines[i],delim);
+        if(p.length<7){bad++;continue;}
+        var s={
+          date:(p[0]||'').trim(),
+          start:parseTimeCell(p[1]),
+          end:parseTimeCell(p[2]),
+          brk:num(p[3])||0,
+          stops:num(p[4])||0,
+          odoStart:num(p[5]),
+          odoEnd:num(p[6])
+        };
+        if(!s.date||s.start===null||s.end===null||s.odoStart===null||s.odoEnd===null){bad++;continue;}
+        if(isDupe(s)){dupe++;continue;}
+        s.id=uid();shifts.push(s);added++;
+      }
+      save();renderLog();
+      var msgTxt='Restore finished.\nAdded: '+added+' shift(s)\nDuplicates skipped: '+dupe+'\nUnreadable rows: '+bad;
+      alert(msgTxt);
+      csvStatus.textContent=msgTxt.replace(/\n/g,' ');
+    }catch(err){
+      alert('Error reading CSV: '+err.message);
+    }
+  }
+
+  document.getElementById('csvFileInput').addEventListener('change',function(){
+    var fl=this.files&&this.files[0];
+    this.value='';
+    if(!fl){return;}
+    if(!confirm('Import "'+fl.name+'"? Completed shifts from the file will be ADDED to your current log. Entries already in the log are skipped, so this is safe to run twice.'))return;
+    var r=new FileReader();
+    r.onerror=function(){alert('Could not read the file.');};
+    r.onload=function(){importCsvText(r.result,fl.name);};
+    r.readAsText(fl);
+  });
 
   document.getElementById('saveRates').onclick=function(){
     rates.hr=+document.getElementById('rateHr').value||0;rates.mi=+document.getElementById('rateMi').value||0;rates.ot=+document.getElementById('otThreshold').value||8;
